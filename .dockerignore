@@ -1,0 +1,10 @@
+node_modules
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+.idea
+.vscode
+.DS_Store
+*.log
