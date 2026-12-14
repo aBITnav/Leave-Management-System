@@ -1,10 +1,16 @@
 var express = require('express');
 var router = express.Router();
 
-/* GET users listing. */
-router.get('/', function(req, res, next) {
-    if(req.session.email){
-        delete req.session.email;
+/* GET logout and clear session. */
+router.get('/', function (req, res, next) {
+    if (req.session) {
+        req.session.destroy(function (err) {
+            if (err) {
+                console.error('Error destroying session:', err);
+            }
+            res.redirect('/');
+        });
+        return;
     }
     res.redirect('/');
 });

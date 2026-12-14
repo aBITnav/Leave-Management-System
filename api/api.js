@@ -1,152 +1,212 @@
-(function(){
+(function () {
+    'use strict';
 
-    var api = {};
+    var crypto = require('crypto');
+    var bcrypt = require('bcryptjs');
     var mongoose = require('mongoose');
-    var uuid = require("uuid");
+    var uuid = require('uuid');
     var employeeSchema = require('../config/schema').employee;
-    var managerSchema = require('../config/schema').manager;;
+    var managerSchema = require('../config/schema').manager;
+
     mongoose.Promise = require('bluebird');
 
-    api.loadEmployee = function(email, password){
-        var Model = mongoose.model('test', employeeSchema);
-        var promise;
-        if(email && password){
-            promise = Model.findOne({
-                $and :[
-                    {'emp_email': email},
-                    {'password':password}
-                ]}).exec();
+    var Employee = mongoose.models.Employee || mongoose.model('Employee', employeeSchema);
+    var Manager = mongoose.models.Manager || mongoose.model('Manager', managerSchema);
 
+    var SALT_ROUNDS = 10;
+    var BCRYPT_HASH_REGEX = /^\$2[aby]\$\d{2}\$/;
+
+    var api = {};
+
+    function isNonEmptyString(value) {
+        return typeof value === 'string' && value.trim().length > 0;
+    }
+
+    function isValidPassword(value) {
+        return typeof value === 'string' && value.length > 0;
+    }
+
+    api.hashPassword = function (plainPassword) {
+        if (!isValidPassword(plainPassword)) {
+            return Promise.reject(new Error('Password must be a non-empty string'));
         }
-        else if(email && !password){
-            promise = Model.findOne({'emp_email': email}).exec();
-        }
-
-        return promise.then(function(employee, err){
-            if(employee)
-            return employee;
-
-            if(err)
-            res.json("Error while fetching employee from database");
-
-            return false;
-        })
-
+        return bcrypt.hash(plainPassword, SALT_ROUNDS);
     };
 
-    api.loadManager = function(email, password){
-        var Model = mongoose.model('test2', managerSchema);
-        var promise;
-
-        if(email && password){
-            promise = Model.findOne({
-                $and :[
-                    {'mngr_email': email},
-                    {'password':password}
-                ]}).exec();
-
-        }
-        else if(email && !password){
-            promise = Model.findOne({'mngr_email': email}).exec();
-        }
-        else if(!email && !password){
-            promise = Model.find().exec();
+    api.verifyPassword = function (plainPassword, storedPassword) {
+        if (!isValidPassword(plainPassword) || typeof storedPassword !== 'string') {
+            return Promise.resolve(false);
         }
 
-        return promise.then(function(employee, err){
-            if(employee)
+        if (BCRYPT_HASH_REGEX.test(storedPassword)) {
+            return bcrypt.compare(plainPassword, storedPassword);
+        }
+
+        // Backward-compatible constant-time check for legacy plaintext passwords
+        var plainBuf = Buffer.from(plainPassword, 'utf8');
+        var storedBuf = Buffer.from(storedPassword, 'utf8');
+        if (plainBuf.length !== storedBuf.length) {
+            return Promise.resolve(false);
+        }
+        return Promise.resolve(crypto.timingSafeEqual(plainBuf, storedBuf));
+    };
+
+    api.loadEmployee = function (email, password) {
+        if (!isNonEmptyString(email)) {
+            return Promise.resolve(false);
+        }
+
+        var checkPassword = arguments.length >= 2 && password !== undefined;
+        if (checkPassword && !isValidPassword(password)) {
+            return Promise.resolve(false);
+        }
+
+        var normalizedEmail = email.trim();
+
+        return Employee.findOne({ emp_email: normalizedEmail }).exec().then(function (employee) {
+            if (!employee) {
+                return false;
+            }
+
+            if (!checkPassword) {
                 return employee;
+            }
 
-            if(err)
-                res.json("Error while fetching manager from database");
-
-            return false;
-        })
+            return api.verifyPassword(password, employee.password).then(function (isMatch) {
+                return isMatch ? employee : false;
+            });
+        });
     };
 
+    api.loadManager = function (email, password) {
+        if (arguments.length === 0 || (email === undefined && password === undefined)) {
+            return Manager.find().exec().then(function (managers) {
+                return managers || [];
+            });
+        }
 
+        if (!isNonEmptyString(email)) {
+            return Promise.resolve(false);
+        }
 
+        var checkPassword = arguments.length >= 2 && password !== undefined;
+        if (checkPassword && !isValidPassword(password)) {
+            return Promise.resolve(false);
+        }
 
-    api.postManager = function(body){
-        //  Create Manager
-        var Model = mongoose.model('test4', managerSchema), promise;
+        var normalizedEmail = email.trim();
 
-        return this.loadManager(body.email, body.password)
-            .then(function(isManagerExists){
-                if(isManagerExists){
-                    return false;
-                }
+        return Manager.findOne({ mngr_email: normalizedEmail }).exec().then(function (manager) {
+            if (!manager) {
+                return false;
+            }
 
-                var manager = new Model({
-                    "mngr_name" : body.name,
-                    "mngr_id" : uuid.v4(),
-                    "mngr_email": body.email,
-                    "password" : body.password,
-                    "reportingEmployees" : [],
-                    "leaveAppliedEmployees" : []
+            if (!checkPassword) {
+                return manager;
+            }
+
+            return api.verifyPassword(password, manager.password).then(function (isMatch) {
+                return isMatch ? manager : false;
+            });
+        });
+    };
+
+    api.postManager = function (body) {
+        if (
+            !body ||
+            !isNonEmptyString(body.name) ||
+            !isNonEmptyString(body.email) ||
+            !isValidPassword(body.password)
+        ) {
+            return Promise.resolve(false);
+        }
+
+        var normalizedEmail = body.email.trim();
+        var normalizedName = body.name.trim();
+
+        return this.loadManager(normalizedEmail).then(function (isManagerExists) {
+            if (isManagerExists) {
+                return false;
+            }
+
+            return api.hashPassword(body.password).then(function (hashedPassword) {
+                var manager = new Manager({
+                    mngr_name: normalizedName,
+                    mngr_id: uuid.v4(),
+                    mngr_email: normalizedEmail,
+                    password: hashedPassword,
+                    reportingEmployees: [],
+                    leaveAppliedEmployees: []
                 });
 
-                return promise = manager.save();
-
-            }).then(function(result ,err){
-                if(result)
-                return true;
-                return false;
-            })
-
+                return manager.save();
+            });
+        }).then(function (result) {
+            return Boolean(result);
+        });
     };
 
-    api.postEmployee = function(body){
-        // create new employee
+    api.postEmployee = function (body) {
+        if (
+            !body ||
+            !isNonEmptyString(body.name) ||
+            !isNonEmptyString(body.email) ||
+            !isValidPassword(body.password) ||
+            !isNonEmptyString(body.managerEmail)
+        ) {
+            return Promise.resolve(false);
+        }
 
-        var Model = mongoose.model('test5', employeeSchema), promise, self=this;
+        var self = this;
+        var normalizedEmail = body.email.trim();
+        var normalizedName = body.name.trim();
+        var normalizedManagerEmail = body.managerEmail.trim();
 
-        return this.loadEmployee(body.email).then(function(isEmployeeExists){
-            if(isEmployeeExists)
+        return this.loadEmployee(normalizedEmail).then(function (isEmployeeExists) {
+            if (isEmployeeExists) {
                 return false;
+            }
 
-            var employee = new Model({
-                "emp_name": body.name,
-                "emp_email": body.email,
-                "emp_id": uuid.v4(),
-                "password": body.password,
-                "emp_managerEmail": body.managerEmail,
-                "emp_leaves": []
+            return api.hashPassword(body.password).then(function (hashedPassword) {
+                var employee = new Employee({
+                    emp_name: normalizedName,
+                    emp_email: normalizedEmail,
+                    emp_id: uuid.v4(),
+                    password: hashedPassword,
+                    emp_managerEmail: normalizedManagerEmail,
+                    emp_leaves: []
+                });
+
+                return employee.save();
             });
-            return promise = employee.save();
-
-        }).then(function(result ,err){
-            if(result){
+        }).then(function (result) {
+            if (result) {
                 return self.updateManagerReporters(result);
             }
             return false;
-        }).then(function(result){
-            return result;
         });
-
     };
 
+    api.updateManagerReporters = function (employee) {
+        if (!employee || !isNonEmptyString(employee.emp_managerEmail)) {
+            return Promise.resolve(false);
+        }
 
-    api.updateManagerReporters = function(employee){
-        var managerEmailId =  employee.emp_managerEmail;
+        var managerEmailId = employee.emp_managerEmail.trim();
 
-        return this.loadManager(managerEmailId).then(function(manager){
-            if(manager){
-                manager.reportingEmployees.push(employee.emp_email);
-                return manager.save();
-            }
-        }).then(function(manager, error){
-            if(manager)
-                return true;
-            if(error){
-                console.log("Error while adding reporting employees, under manager");
-                throw new Error("Error while adding reporting employees, under manager");
+        return this.loadManager(managerEmailId).then(function (manager) {
+            if (manager) {
+                if (manager.reportingEmployees.indexOf(employee.emp_email) === -1) {
+                    manager.reportingEmployees.push(employee.emp_email);
+                    return manager.save();
+                }
+                return manager;
             }
             return false;
-        })
-
+        }).then(function (manager) {
+            return Boolean(manager);
+        });
     };
 
     module.exports = api;
-
 })();

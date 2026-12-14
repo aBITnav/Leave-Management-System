@@ -1,7 +1,10 @@
-(function(){
+(function () {
+    'use strict';
+
+    require('dotenv').config();
 
     var dbObj = {};
-    dbObj.url = 'mongodb://test:test@ds135797.mlab.com:35797/leavemanagementsystem';
+    dbObj.url = process.env.MONGODB_URI || 'mongodb://localhost:27017/leavemanagementsystem';
 
     module.exports = dbObj;
 })();
